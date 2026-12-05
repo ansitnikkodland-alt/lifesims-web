@@ -20,7 +20,7 @@
   '<div id="mealLiveStatus" role="status" aria-live="polite" class="meal-live-status">Запускаю камеру…</div>',
   '<div id="mealLiveResult" class="meal-live-result" hidden><strong id="mealLiveName"></strong><small id="mealLiveDetails"></small></div>',
   '<div class="meal-live-actions"><button type="button" id="mealLiveUse" disabled>Использовать результат</button>',
-  '<button type="button" id="mealLiveFoodPhoto">🍽 Распознать блюдо</button><button type="button" id="mealLiveAgain">Искать ещё</button><button type="button" id="mealLiveGallery">Галерея</button></div>',
+  '<button type="button" id="mealLiveVision">✦ ИИ-анализ кадра</button><button type="button" id="mealLiveFoodPhoto">🍽 Распознать блюдо</button><button type="button" id="mealLiveAgain">Искать ещё</button><button type="button" id="mealLiveGallery">Галерея</button></div>',
   '<small class="meal-live-disclaimer">Автоматически анализируются кадры. Порция не измеряется камерой — проверь вес перед записью.</small>',
   '</section>'
  ].join('');
@@ -158,6 +158,7 @@
  $('mealLiveClose').onclick=stop;
  $('mealLiveAgain').onclick=again;
  $('mealLiveFoodPhoto').onclick=takeFoodPhoto;
+ $('mealLiveVision').onclick=async()=>{const id=generation;try{const file=await frame();if(id!==generation)return;stop();await chat.recognizeVisionPhoto(file)}catch(e){if(id===generation)say(e.message)}};
  $('mealLiveGallery').onclick=()=>{stop();gallery.click()};
  $('mealLiveUse').onclick=async()=>{
   if(!selected||!selectedFile)return;

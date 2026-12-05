@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {Pool} from 'pg';
 import {clientAddress} from './client-ip.mjs';
 import {createHouseholdRoute} from './household.mjs';
+import {visionEnabled,recognizeVision} from './food-vision.mjs';
 
 const scrypt=promisify(scryptCallback);
 const ORIGIN='https://ansitnikkodland-alt.github.io';
@@ -134,6 +135,15 @@ async function route(req,res){
   return send(res,200,{token,account:safeRole(account),emailVerified:false});
  }
  const {user,tokenHash}=await sessionFor(req);
+ if(path==='/v1/food/vision'&&method==='GET')return send(res,200,{enabled:visionEnabled(user)});
+ if(path==='/v1/food/vision'&&method==='POST'){
+  requireOk(visionEnabled(user),503,'ИИ-анализ пока не настроен для этого аккаунта');
+  requireOk(!hasRate('food-vision:'+user.id,12,86400000),429,'Дневной лимит ИИ-анализа исчерпан');
+  const data=await json(req);
+  requireOk(data.consent===true&&validImage(data.image,800000),400,'Нужно подтвердить передачу фото и выбрать JPEG');
+  try{return send(res,200,await recognizeVision(data.image))}
+  catch(_){throw new HttpError(502,'ИИ не смог надёжно распознать блюдо. Попробуй другое фото или ручной ввод.')}
+ }
  if(path.startsWith('/v1/household/'))return householdRoute({req,res,user,path,method});
  if(method==='POST'&&path==='/v1/auth/logout'){
   await pool.query('DELETE FROM family_sessions WHERE token_hash=$1',[tokenHash]);
