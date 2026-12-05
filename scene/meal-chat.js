@@ -30,6 +30,9 @@
  '<button type="button" id="mealChatAnalyzePackage">📦 Упаковка / этикетка</button></div></div></div>',
  '<div id="mealChatPhotoFeedback" class="meal-chat-photo-feedback" role="status">Проверяю содержимое снимка.</div>',
  '<div id="mealChatPhotoCandidates" class="meal-chat-photo-candidates" hidden></div>',
+ '<button id="mealVisionAnalyze" type="button">✦ ИИ: разобрать блюдо на ингредиенты</button>',
+ '<button id="mealVisionManual" type="button">+ Уточнить состав вручную</button>',
+ '<section id="mealVisionEditor" class="meal-vision-editor" hidden><strong>Состав блюда · проверь оценку</strong><p>Вес и КБЖУ на 100 г можно исправить для каждого ингредиента.</p><div id="mealVisionRows"></div><button id="mealVisionAdd" type="button">+ Ингредиент</button><p id="mealVisionTotal" role="status"></p></section>',
  '<label class="meal-chat-photo-portion">Сколько съела, г <input id="mealChatPhotoGrams" type="number" min="1" max="10000" step="1" value="200"></label>',
  '<div id="mealChatPhotoBarcode" hidden><label>Штрихкод (если не удалось считать с фото) <input id="mealChatBarcodeValue" type="text" inputmode="numeric" maxlength="14" placeholder="8–14 цифр"></label>',
  '<button type="button" id="mealChatFindBarcode">Найти товар по штрихкоду</button></div>',
@@ -48,6 +51,8 @@
  document.body.append(node);
  const $=id=>document.getElementById(id);
  let currentTab='text',editingId=null,bodyScrollBefore='',lastFocus=null;
+ const visionKeys=['kcal','protein','fat','carbs'];
+ const visionMax={grams:10000,kcal:900,protein:100,fat:100,carbs:100};
  let photoFile=null,photoData=null,photoPreviewURL=null,photoThumbnail=null,photoBusy=false,photoRevision=0,photoMode=null;
  const norm=text=>String(text||'').trim().toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/\s+/g,' ');
  const templates=()=>bridge.listTemplates().sort((a,b)=>String(b.lastUsedAt||'').localeCompare(String(a.lastUsedAt||'')));
@@ -179,9 +184,96 @@
   status('Редактируется запись от '+meal.date+' · '+meal.time+'. Отправка сохранит изменения без дубликата.');
   $('mealChatInput').focus();
  }
+ function visionTotals(rows){
+  if(!Array.isArray(rows)||!rows.length||rows.length>12)return null;
+  const sums={grams:0,kcal:0,protein:0,fat:0,carbs:0};
+  for(const row of rows){
+   if(!row.title?.trim()||!Number.isFinite(row.grams)||row.grams<1||row.grams>10000)return null;
+   sums.grams+=row.grams;
+   for(const k of visionKeys){
+    const n=row.per100[k];
+    if(!Number.isFinite(n)||n<0||n>visionMax[k])return null;
+    sums[k]+=n*row.grams/100;
+   }
+   if(row.per100.protein+row.per100.fat+row.per100.carbs>105)return null;
+  }
+  if(sums.grams>10000)return null;
+  return Object.fromEntries(Object.entries(sums).map(([k,v])=>[k,Math.round(v*10)/10]));
+ }
+ function updateVisionTotal(){
+  const sums=visionTotals(photoData?.items);
+  $('mealVisionTotal').textContent=sums?'Итого '+sums.grams+' г · '+sums.kcal+' ккал · Б '+sums.protein+' / Ж '+sums.fat+' / У '+sums.carbs+' г':'Заполни корректные значения всех ингредиентов.';
+ }
+ function renderVision(){
+  const visible=photoData?.kind==='vision';
+  $('mealVisionEditor').hidden=!visible;
+  const portion=$('mealChatPhotoGrams').closest('label');if(portion)portion.hidden=visible;
+  const box=$('mealVisionRows');box.replaceChildren();
+  if(!visible)return;
+  for(const [i,row] of photoData.items.entries()){
+   const card=create('div','meal-vision-row'),name=create('input');
+   name.type='text';name.maxLength=80;name.value=row.title;name.setAttribute('aria-label','Ингредиент '+(i+1));
+   name.oninput=()=>{row.title=name.value;updateVisionTotal()};
+   const remove=create('button','','× Удалить');remove.type='button';remove.onclick=()=>{photoData.items.splice(i,1);renderVision()};
+   card.append(name,remove);
+   const grid=create('div','meal-vision-grid');
+   for(const [key,label] of [['grams','Порция, г'],['kcal','Ккал / 100 г'],['protein','Б / 100 г'],['fat','Ж / 100 г'],['carbs','У / 100 г']]){
+    const wrapper=create('label','',label),input=create('input');input.type='number';input.min=key==='grams'?'1':'0';input.max=String(visionMax[key]);input.step='any';
+    input.value=(key==='grams'?row.grams:row.per100[key])??'';
+    input.oninput=()=>{const v=input.value===''?null:Number(input.value);if(key==='grams')row.grams=v;else row.per100[key]=v;updateVisionTotal()};
+    wrapper.append(input);grid.append(wrapper);
+   }
+   card.append(grid);box.append(card);
+  }
+  $('mealVisionAdd').disabled=photoData.items.length>=12;updateVisionTotal();
+ }
+ $('mealVisionAdd').onclick=()=>{if(photoData?.kind!=='vision'||photoData.items.length>=12)return;photoData.items.push({title:'',grams:null,per100:{}});renderVision()};
+ async function visionImage(file){
+  const url=URL.createObjectURL(file);
+  try{
+   const img=new Image();img.src=url;await img.decode();
+   if(img.width*img.height>65000000)throw Error('Слишком большое фото');
+   const scale=Math.min(1,960/Math.max(img.width,img.height)),canvas=document.createElement('canvas');
+   canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));
+   const ctx=canvas.getContext('2d',{alpha:false});ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+   for(const q of [.85,.65,.45]){const data=canvas.toDataURL('image/jpeg',q);if(data.length<1000000)return data}
+   throw Error('Не удалось уменьшить фото');
+  }finally{URL.revokeObjectURL(url)}
+ }
+ async function analyzeVision(){
+  if(!photoFile)return;
+  if(!window.LifeSimsCloud?.isActive?.()){photoFeedback('Для облачного ИИ требуется взрослый аккаунт LifeSims. Локальное распознавание доступно без входа.');return}
+  if(!window.confirm('Отправить только выбранное фото блюда в Google Gemini для оценки состава? В бесплатном тарифе Google может использовать данные для улучшения продуктов. Не отправляй фото с лицами или личными данными.'))return;
+  const revision=++photoRevision;photoBusy=true;$('mealVisionAnalyze').disabled=true;
+  $('mealChatAnalyzeFood').disabled=true;$('mealChatAnalyzePackage').disabled=true;
+  try{
+   photoFeedback('Проверяю доступность ИИ…');
+   const capability=await window.LifeSimsCloud.request('/v1/food/vision');
+   if(revision!==photoRevision)return;
+   if(!capability.enabled)throw Error('ИИ-анализ не подключён для этого аккаунта');
+   const image=await visionImage(photoFile);if(revision!==photoRevision)return;
+   photoFeedback('ИИ определяет компоненты блюда…');
+   const result=await window.LifeSimsCloud.request('/v1/food/vision','POST',{image,consent:true});
+   if(revision!==photoRevision)return;
+   if(result.kind!=='vision'||!visionTotals(result.items))throw Error('Некорректный результат');
+   showPhotoResult(result);
+  }catch(e){if(revision===photoRevision)photoFeedback('⚠ '+e.message+'. Можно распознать локально или записать вручную.')}
+  finally{if(revision===photoRevision){photoBusy=false;$('mealVisionAnalyze').disabled=false;$('mealChatAnalyzeFood').disabled=false;$('mealChatAnalyzePackage').disabled=false}}
+ }
+ $('mealVisionAnalyze').onclick=analyzeVision;
+ $('mealVisionManual').onclick=()=>{
+  if(photoBusy||photoData?.kind==='vision')return;
+  const title=parseInput($('mealChatInput').value).title||'Блюдо';
+  const grams=Number($('mealChatPhotoGrams').value);
+  const valid=Number.isFinite(grams)&&grams>=1&&grams<=10000;
+  const row={title:photoData?.title||'',grams:valid?grams:null,per100:{}};
+  showPhotoResult({kind:'vision',title,items:[row],source:'Ручной ввод КБЖУ ингредиентов',confidence:'Введи вес и значения по своей этикетке или проверенному источнику.'});
+ };
+ async function recognizeVisionPhoto(file){await attachPhoto(file);if(photoFile===file)await analyzeVision()}
  function resetPhoto(){
   photoRevision++;
   photoFile=null;photoData=null;photoThumbnail=null;photoBusy=false;photoMode=null;
+  renderVision();$('mealVisionAnalyze').disabled=false;
   document.dispatchEvent(new Event('lifesims:meal-photo-reset'));
   if(photoPreviewURL)URL.revokeObjectURL(photoPreviewURL);
   photoPreviewURL=null;
@@ -196,6 +288,7 @@
  function photoFeedback(value){$('mealChatPhotoFeedback').textContent=value;status(value)}
  function showPhotoResult(result){
   photoData=result;
+  renderVision();
   document.dispatchEvent(new CustomEvent('lifesims:meal-product',{detail:result}));
   if(result.title){
    $('mealChatInput').value=result.title+(result.ingredients?': '+result.ingredients:'');
@@ -241,7 +334,7 @@
  async function analyzePhoto(mode){
   if(!photoFile||photoBusy)return;
   if(!window.LifeSimsMealPhoto){photoFeedback('Распознавание фото не загрузилось; проверь подключение.');return}
-  photoBusy=true;photoMode=mode;photoData=null;
+  photoBusy=true;photoMode=mode;photoData=null;renderVision();
   $('mealChatAnalyzeFood').disabled=true;$('mealChatAnalyzePackage').disabled=true;
   $('mealChatPhotoBarcode').hidden=mode!=='package';
   $('mealChatPhotoGrams').value=mode==='package'?100:200;
@@ -305,6 +398,18 @@
     editingId=null;$('mealChatInput').value='';resetPhoto();resetTime();
     tabChanged('text');renderSuggestions();legacy.render?.();
     status('✓ Время приёма «'+existing.title+'» изменено на '+time+'. Калории и БЖУ не изменились.');
+   }catch(e){status('⚠ '+e.message)}
+   return;
+  }
+  if(photoData?.kind==='vision'){
+   if(photoBusy){status('Дождись завершения распознавания.');return}
+   const sums=visionTotals(photoData.items);
+   if(!sums){status('Проверь все ингредиенты, вес и КБЖУ.');return}
+   const ingredients=photoData.items.map(x=>x.title.trim()+' '+x.grams+' г').join('; ');
+   if(ingredients.length>700){status('Сократи названия ингредиентов.');return}
+   try{
+    bridge.upsert({id:existing?.id,date:currentDate(),time,title:parsed.title,ingredients,...sums,estimate:true,method:'photo',remember:true,templateTitle:parsed.title,photoThumb:photoThumbnail,photoSource:photoData.source,barcode:null});
+    $('mealChatInput').value='';editingId=null;resetPhoto();resetTime();tabChanged('text');renderSuggestions();legacy.render?.();status('✓ '+parsed.title+' сохранено. КБЖУ рассчитаны по подтверждённым ингредиентам.');
    }catch(e){status('⚠ '+e.message)}
    return;
   }
@@ -403,5 +508,5 @@
   editingId=null;tabChanged('text');renderSuggestions();
   status('Проверь название, состав и порцию перед сохранением.');
  }
- window.LifeSimsMealChat={open:openChat,close:closeChat,setProduct:showPhotoResult,recognizeSmartPhoto,recognizeMealPhoto,recognizePackagePhoto,acceptLiveFrame,chooseTemplate,draftMeal};
+ window.LifeSimsMealChat={open:openChat,close:closeChat,setProduct:showPhotoResult,recognizeSmartPhoto,recognizeMealPhoto,recognizePackagePhoto,acceptLiveFrame,chooseTemplate,draftMeal,recognizeVisionPhoto};
 })();

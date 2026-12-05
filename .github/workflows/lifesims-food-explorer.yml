@@ -28,6 +28,8 @@ jobs:
           node --check scene/meal-photo.js
           node --check scene/meal-chat.js
           node --check scene/meal-live-camera.js
+          node --check family-api/food-vision.mjs
+          node --test family-api/test/food-vision.test.mjs
       - name: Install browser driver
         run: npm install --no-save playwright-core@1.56.1
       - name: Start local LifeSims web
