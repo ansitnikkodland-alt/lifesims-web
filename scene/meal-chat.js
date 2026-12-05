@@ -31,6 +31,7 @@
  '<div id="mealChatPhotoFeedback" class="meal-chat-photo-feedback" role="status">Проверяю содержимое снимка.</div>',
  '<div id="mealChatPhotoCandidates" class="meal-chat-photo-candidates" hidden></div>',
  '<button id="mealVisionAnalyze" type="button">✦ ИИ: разобрать блюдо на ингредиенты</button>',
+ '<button id="mealVisionManual" type="button">+ Уточнить состав вручную</button>',
  '<section id="mealVisionEditor" class="meal-vision-editor" hidden><strong>Состав блюда · проверь оценку</strong><p>Вес и КБЖУ на 100 г можно исправить для каждого ингредиента.</p><div id="mealVisionRows"></div><button id="mealVisionAdd" type="button">+ Ингредиент</button><p id="mealVisionTotal" role="status"></p></section>',
  '<label class="meal-chat-photo-portion">Сколько съела, г <input id="mealChatPhotoGrams" type="number" min="1" max="10000" step="1" value="200"></label>',
  '<div id="mealChatPhotoBarcode" hidden><label>Штрихкод (если не удалось считать с фото) <input id="mealChatBarcodeValue" type="text" inputmode="numeric" maxlength="14" placeholder="8–14 цифр"></label>',
@@ -260,6 +261,14 @@
   finally{if(revision===photoRevision){photoBusy=false;$('mealVisionAnalyze').disabled=false;$('mealChatAnalyzeFood').disabled=false;$('mealChatAnalyzePackage').disabled=false}}
  }
  $('mealVisionAnalyze').onclick=analyzeVision;
+ $('mealVisionManual').onclick=()=>{
+  if(photoBusy||photoData?.kind==='vision')return;
+  const title=parseInput($('mealChatInput').value).title||'Блюдо';
+  const grams=Number($('mealChatPhotoGrams').value);
+  const valid=Number.isFinite(grams)&&grams>=1&&grams<=10000;
+  const row={title:photoData?.title||'',grams:valid?grams:null,per100:{}};
+  showPhotoResult({kind:'vision',title,items:[row],source:'Ручной ввод КБЖУ ингредиентов',confidence:'Введи вес и значения по своей этикетке или проверенному источнику.'});
+ };
  async function recognizeVisionPhoto(file){await attachPhoto(file);if(photoFile===file)await analyzeVision()}
  function resetPhoto(){
   photoRevision++;
@@ -279,12 +288,12 @@
  function photoFeedback(value){$('mealChatPhotoFeedback').textContent=value;status(value)}
  function showPhotoResult(result){
   photoData=result;
+  renderVision();
   document.dispatchEvent(new CustomEvent('lifesims:meal-product',{detail:result}));
   if(result.title){
    $('mealChatInput').value=result.title+(result.ingredients?': '+result.ingredients:'');
    renderSuggestions();
   }
-  renderVision();
   const mode=result.kind==='package';
   if(mode){
    $('mealChatPhotoGrams').value=Number.isFinite(Number(result.gramsEstimate))&&Number(result.gramsEstimate)>0?result.gramsEstimate:100;
